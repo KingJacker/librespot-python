@@ -1908,6 +1908,16 @@ class Session(Closeable, MessageListener, SubListener):
             ap_port = int(address.split(":")[1])
             sock = socket.socket()
             sock.connect((ap_address, ap_port))
+            # Enable TCP keepalive so a silently-dead peer (NAT/router drops the
+            # idle flow with no RST) is detected by the OS instead of leaving
+            # recv() blocked forever. Without this the packet receiver hangs and
+            # the session never reconnects, failing every later request.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for opt, val in (("TCP_KEEPIDLE", 60), ("TCP_KEEPINTVL", 15),
+                             ("TCP_KEEPCNT", 4)):
+                if hasattr(socket, opt):
+                    sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt),
+                                    val)
             return Session.ConnectionHolder(sock)
 
         def close(self) -> None:
@@ -2042,7 +2052,10 @@ class Session(Closeable, MessageListener, SubListener):
                             format(util.bytes_to_hex(packet.cmd),
                                    packet.payload))
                         continue
-                except (RuntimeError, ConnectionResetError) as ex:
+                except (RuntimeError, OSError) as ex:
+                    # OSError covers socket.timeout, ConnectionResetError and
+                    # keepalive-triggered ETIMEDOUT/ECONNRESET, so a dead socket
+                    # actually reaches reconnect() instead of hanging forever.
                     if self.__running:
                         self.__session.logger.fatal(
                             "Failed reading packet! {}".format(ex))
