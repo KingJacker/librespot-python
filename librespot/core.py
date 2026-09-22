@@ -1257,6 +1257,27 @@ class Session(Closeable, MessageListener, SubListener):
         self.logger.info("Re-authenticated as {}!".format(
             self.__ap_welcome.canonical_username))
 
+    def reconnect_until_up(self) -> None:
+        """Reconnect, retrying with backoff until it succeeds or the session
+        closes.
+
+        A single reconnect() fails whenever the moment is bad: the access
+        point refuses the connection, or DNS is down. If that exception
+        escaped the receiver thread, the thread died, self.connection kept
+        pointing at the closed socket, and every later request failed with
+        EBADF until the process restarted.
+        """
+        delay = 5
+        while not self.__closing and not self.__closed:
+            try:
+                self.reconnect()
+                return
+            except Exception as ex:
+                self.logger.error(
+                    "Reconnect failed: {}; retrying in {}s".format(ex, delay))
+                time.sleep(delay)
+                delay = min(delay * 2, 300)
+
     def reconnecting(self) -> bool:
         """ """
         return not self.__closing and not self.__closed and self.connection is None
@@ -2059,7 +2080,7 @@ class Session(Closeable, MessageListener, SubListener):
                     if self.__running:
                         self.__session.logger.fatal(
                             "Failed reading packet! {}".format(ex))
-                        self.__session.reconnect()
+                        self.__session.reconnect_until_up()
                     break
                 if not self.__running:
                     break
